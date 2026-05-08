@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Equilibrista - Hexágono Rolante</title>
+    <style>
+        * {
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #0a0a0a;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin: 0;
+            padding: 20px;
+            font-family: 'Segoe UI', system-ui, monospace;
+        }
+
+        .container {
+            background: black;
+            border-radius: 0;
+            position: relative;
+        }
+
+        canvas {
+            display: block;
+            margin: 0 auto;
+            background: #000000;
+            cursor: grab;
+            box-shadow: 0 0 0 1px rgba(255,255,255,0.15);
+        }
+
+        canvas:active {
+            cursor: grabbing;
+        }
+
+        .controls {
+            position: fixed;
+            bottom: 20px;
+            left: 0;
+            right: 0;
+            display: flex;
+            justify-content: center;
+            gap: 15px;
+            background: rgba(0,0,0,0.7);
+            padding: 12px;
+            backdrop-filter: blur(8px);
+            z-index: 100;
+        }
+
+        button {
+            background: #1a1a2e;
+            border: 1px solid #4a4a6a;
+            font-size: 0.9rem;
+            font-weight: bold;
+            padding: 8px 24px;
+            border-radius: 40px;
+            color: #eee;
+            cursor: pointer;
+            font-family: inherit;
+            transition: 0.08s linear;
+            letter-spacing: 1px;
+        }
+
+        button:active {
+            transform: scale(0.96);
+            background: #2a2a4e;
+        }
+
+        .feedback {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            background: rgba(0,0,0,0.6);
+            backdrop-filter: blur(4px);
+            padding: 6px 14px;
+            border-radius: 30px;
+            font-size: 0.75rem;
+            color: #aaa;
+            font-family: monospace;
+            pointer-events: none;
+            z-index: 100;
+            border-left: 3px solid #fff;
+        }
+
+        @media (max-width: 650px) {
+            button { padding: 6px 16px; font-size: 0.8rem; }
+            .feedback { font-size: 0.65rem; top: 12px; right: 12px; }
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <canvas id="balanceCanvas" width="900" height="500" style="width:100%; height:auto; max-width:900px; aspect-ratio:900/500"></canvas>
+    <div class="controls">
+        <button id="resetBtn">⟳ REINICIAR EQUILÍBRIO</button>
+    </div>
+    <div class="feedback" id="balanceFeedback">⚖️ tentando equilibrar...</div>
+</div>
+
+<script>
+    (function() {
+        // ==================== CANVAS ====================
+        const canvas = document.getElementById('balanceCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        const CANVAS_W = 900;
+        const CANVAS_H = 500;
+        canvas.width = CANVAS_W;
+        canvas.height = CANVAS_H;
+        
+        // ==================== GANGORRA (BARRA BRANCA) ====================
+        const PIVOT_X = CANVAS_W / 2;
+        const PIVOT_Y = CANVAS_H - 80;
+        
+        const BAR_HALF_LEN = 320;      // barra longa
+        const BAR_WIDTH = 10;           // fina e elegante
+        
+        // Movimento automático da gangorra (oscilação natural)
+        let currentAngle = 0.0;
+        let targetAngle = 0.0;
+        let autoPhase = 0.0;
+        const AUTO_SPEED = 0.012;       // velocidade média de oscilação
+        const AUTO_AMP_DEG = 15;        // amplitude +/-15 graus - dá bastante movimento
+        
+        // ==================== HEXÁGONO ====================
+        let hexPos = 0.5;               // posição na barra (0=esq, 1=dir)
+        let hexVelocity = 0.0;
+        const HEX_RADIUS = 22;
+        
+        // FÍSICA mais responsiva para dar sensação de "equilíbrio difícil"
+        const GRAVITY_SENS = 0.0085;     // sensibilidade alta - escorrega fácil
+        const DAMPING = 0.985;           // pouco amortecimento
+        const MIN_POS = 0.08;
+        const MAX_POS = 0.92;
+        
+        // Rotação de rolamento
+        let hexRotation = 0.0;
+        let lastHexPos = 0.5;
+        const ROTATION_FACTOR = 4.2;
+        
+        // ==================== INTERAÇÃO (arrastar para tentar equilibrar) ====================
+        let isDragging = false;
+        
+        // ==================== EFEITO VISUAL DE "TENTANDO EQUILIBRAR" ====================
+        let shakeIntensity = 0;          // tremor na barra quando o hexágono está longe do centro
+        let lastCenterDist = 0;
+        
+        // Feedback de texto
+        const feedbackEl = document.getElementById('balanceFeedback');
+        
+        // Atualiza mensagem e efeitos baseado no quão longe do centro está
+        function updateBalanceEffect() {
+            const centerDist = Math.abs(hexPos - 0.5);
+            const angleDeg = Math.abs(currentAngle) * (180 / Math.PI);
+            
+            // Intensidade do "tremor" visual (quanto mais longe do centro, mais a barra treme)
+            let targetShake = Math.min(0.8, centerDist * 2.5 + angleDeg * 0.03);
+            shakeIntensity = shakeIntensity * 0.92 + targetShake * 0.08;
+            
+            // Atualizar texto de feedback com sensação de "tentativa"
+            if (centerDist > 0.25) {
+                feedbackEl.innerHTML = '⚠️ QUASE CAINDO! corrija o equilíbrio ⚠️';
+                feedbackEl.style.color = '#ff8888';
+                feedbackEl.style.borderLeftColor = '#ff4444';
+            } else if (centerDist > 0.12) {
+                feedbackEl.innerHTML = '🌀 instável... tente centralizar 🌀';
+                feedbackEl.style.color = '#ffaa66';
+                feedbackEl.style.borderLeftColor = '#ffaa44';
+            } else if (Math.abs(hexVelocity) > 0.005) {
+                feedbackEl.innerHTML = '⚡ rolando... equilibre com cuidado ⚡';
+                feedbackEl.style.color = '#aaffaa';
+                feedbackEl.style.borderLeftColor = '#aaffaa';
+            } else {
+                feedbackEl.innerHTML = '⚖️ equilibrado! mantenha assim ⚖️';
+                feedbackEl.style.color = '#cccccc';
+                feedbackEl.style.borderLeftColor = '#ffffff';
+            }
+        }
+        
+        // ==================== FÍSICA DO HEXÁGONO ====================
+        function updatePhysics() {
+            // Força da gravidade simulada baseada na inclinação
+            let force = Math.sin(currentAngle) * GRAVITY_SENS;
+            hexVelocity += force;
+            hexVelocity *= DAMPING;
+            
+            // Limite de velocidade para não disparar
+            const MAX_VEL = 0.022;
+            if (hexVelocity > MAX_VEL) hexVelocity = MAX_VEL;
+            if (hexVelocity < -MAX_VEL) hexVelocity = -MAX_VEL;
+            
+            let newPos = hexPos + hexVelocity;
+            
+            // Colisões com bordas com efeito mais dramático
+            let hitEdge = false;
+            if (newPos <= MIN_POS) {
+                newPos = MIN_POS;
+                if (hexVelocity < 0) hexVelocity = -hexVelocity * 0.35;
+                else hexVelocity *= 0.9;
+                hitEdge = true;
+            } else if (newPos >= MAX_POS) {
+                newPos = MAX_POS;
+                if (hexVelocity > 0) hexVelocity = -hexVelocity * 0.35;
+                else hexVelocity *= 0.9;
+                hitEdge = true;
+            }
+            
+            // Se bateu na borda, aumenta o efeito de tremor
+            if (hitEdge) {
+                shakeIntensity = Math.min(0.9, shakeIntensity + 0.2);
+            }
+            
+            hexPos = newPos;
+            
+            // Atualizar rotação do hexágono (rolamento)
+            const deltaPos = hexPos - lastHexPos;
+            hexRotation += deltaPos * ROTATION_FACTOR;
+            if (hexRotation > Math.PI * 12) hexRotation -= Math.PI * 12;
+            if (hexRotation < -Math.PI * 12) hexRotation += Math.PI * 12;
+            lastHexPos = hexPos;
+            
+            // Atualizar efeitos visuais
+            updateBalanceEffect();
+        }
+        
+        // Movimento automático da gangorra (oscila sozinha - você precisa se equilibrar)
+        function updateAutoAngle() {
+            autoPhase += AUTO_SPEED;
+            // Oscilação senoidal com pequena assimetria para dar imprevisibilidade
+            let angleDeg = Math.sin(autoPhase) * AUTO_AMP_DEG;
+            // Pequena variação extra para simular instabilidade natural
+            angleDeg += Math.sin(autoPhase * 2.3) * 1.5;
+            targetAngle = angleDeg * Math.PI / 180;
+        }
+        
+        function smoothAngleTransition() {
+            const diff = targetAngle - currentAngle;
+            if (Math.abs(diff) > 0.0008) {
+                currentAngle += diff * 0.12;
+            } else {
+                currentAngle = targetAngle;
+            }
+        }
+        
+        // ==================== DESENHO COM EFEITO DE "TREPIDAR" (TENTANDO EQUILIBRAR) ====================
+        let shakeOffsetX = 0, shakeOffsetY = 0;
+        
+        function applyShakeEffect() {
+            // Aplica tremor baseado na intensidade (quanto mais desequilibrado, mais treme)
+            if (shakeIntensity > 0.02) {
+                shakeOffsetX = (Math.random() - 0.5) * shakeIntensity * 3.5;
+                shakeOffsetY = (Math.random() - 0.5) * shakeIntensity * 2;
+                // Reduz intensidade gradualmente
+                shakeIntensity *= 0.96;
+            } else {
+                shakeOffsetX = 0;
+                shakeOffsetY = 0;
+                shakeIntensity = 0;
+            }
+            ctx.save();
+            ctx.translate(shakeOffsetX, shakeOffsetY);
+        }
+        
+        function restoreShake() {
+            ctx.restore();
+        }
+        
+        // ==================== FUNÇÕES DE DESENHO ====================
+        function drawBackground() {
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+            
+            // Grade de referência muito sutil (para dar noção de movimento)
+            ctx.strokeStyle = '#111111';
+            ctx.lineWidth = 0.5;
+            for (let i = 0; i < CANVAS_W; i += 40) {
+                ctx.beginPath();
+                ctx.moveTo(i, 0);
+                ctx.lineTo(i, CANVAS_H);
+                ctx.stroke();
+            }
+            for (let i = 0; i < CANVAS_H; i += 40) {
+                ctx.beginPath();
+                ctx.moveTo(0, i);
+                ctx.lineTo(CANVAS_W, i);
+                ctx.stroke();
+            }
+        }
+        
+        function drawBar() {
+            const angle = currentAngle;
+            
+            const leftEndX = PIVOT_X - BAR_HALF_LEN * Math.cos(angle);
+            const leftEndY = PIVOT_Y + BAR_HALF_LEN * Math.sin(angle);
+            const rightEndX = PIVOT_X + BAR_HALF_LEN * Math.cos(angle);
+            const rightEndY = PIVOT_Y - BAR_HALF_LEN * Math.sin(angle);
+            
+            const dx = rightEndX - leftEndX;
+            const dy = rightEndY - leftEndY;
+            const angleBar = Math.atan2(dy, dx);
+            const perpX = -Math.sin(angleBar) * BAR_WIDTH / 2;
+            const perpY = Math.cos(angleBar) * BAR_WIDTH / 2;
+            
+            // Sombra suave
+            ctx.shadowColor = 'rgba(255,255,255,0.1)';
+            ctx.shadowBlur = 3;
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = 1;
+            
+            ctx.beginPath();
+            ctx.moveTo(leftEndX + perpX, leftEndY + perpY);
+            ctx.lineTo(leftEndX - perpX, leftEndY - perpY);
+            ctx.lineTo(rightEndX - perpX, rightEndY - perpY);
+            ctx.lineTo(rightEndX + perpX, rightEndY + perpY);
+            ctx.closePath();
+            
+            // Barra branca com leve gradiente
+            const grad = ctx.createLinearGradient(leftEndX, leftEndY, rightEndX, rightEndY);
+            grad.addColorStop(0, '#ffffff');
+            grad.addColorStop(1, '#e0e0e0');
+            ctx.fillStyle = grad;
+            ctx.fill();
+            
+            ctx.strokeStyle = '#aaaaaa';
+            ctx.lineWidth = 0.8;
+            ctx.stroke();
+            
+            ctx.shadowColor = 'transparent';
+            
+            // Pequeno marcador central
+            const midX = (leftEndX + rightEndX) / 2;
+            const midY = (leftEndY + rightEndY) / 2;
+            ctx.beginPath();
+            ctx.arc(midX, midY, 2, 0, Math.PI * 2);
+            ctx.fillStyle = '#999999';
+            ctx.fill();
+            
+            // Indicador visual de "tentando equilibrar": linhas de tensão na barra quando instável
+            const centerDist = Math.abs(hexPos - 0.5);
+            if (centerDist > 0.1) {
+                ctx.beginPath();
+                for (let i = -1; i <= 1; i++) {
+                    const pulseX = midX + (Math.sin(Date.now() * 0.015 + i) * 8);
+                    const pulseY = midY + (Math.cos(Date.now() * 0.02) * 3);
+                    ctx.moveTo(pulseX - 5, pulseY);
+                    ctx.lineTo(pulseX + 5, pulseY);
+                    ctx.strokeStyle = `rgba(255,100,100,${0.3 + centerDist * 0.6})`;
+                    ctx.lineWidth = 1.5;
+                    ctx.stroke();
+                }
+            }
+            
+            return { leftEndX, leftEndY, rightEndX, rightEndY, dx, dy, perpX, perpY, angleBar };
+        }
+        
+        function drawHexagon(barData) {
+            const { leftEndX, leftEndY, dx, dy, angleBar } = barData;
+            
+            const t = hexPos;
+            const baseX = leftEndX + dx * t;
+            const baseY = leftEndY + dy * t;
+            
+            const centerX = baseX;
+            const centerY = baseY - BAR_WIDTH/2 - HEX_RADIUS * 0.7;
+            
+            const finalRotation = angleBar + hexRotation;
+            
+            ctx.shadowColor = 'rgba(255,255,255,0.2)';
+            ctx.shadowBlur = 6;
+            
+            // Gradiente branco com brilho
+            const grad = ctx.createLinearGradient(centerX - 10, centerY - 10, centerX + 10, centerY + 12);
+            grad.addColorStop(0, '#ffffff');
+            grad.addColorStop(0.5, '#f5f5f5');
+            grad.addColorStop(1, '#e8e8e8');
+            ctx.fillStyle = grad;
+            
+            const sides = 6;
+            ctx.beginPath();
+            for (let i = 0; i <= sides; i++) {
+                let angle = i * (Math.PI * 2 / sides) + finalRotation;
+                let x = centerX + HEX_RADIUS * Math.cos(angle);
+                let y = centerY + HEX_RADIUS * Math.sin(angle);
+                if (i === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            }
+            ctx.closePath();
+            ctx.fill();
+            
+            ctx.strokeStyle = '#bbbbbb';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+            
+            // Linhas radiais internas (enfatizam rotação)
+            ctx.beginPath();
+            for (let i = 0; i < sides; i++) {
+                let angle = i * (Math.PI * 2 / sides) + finalRotation;
+                let x = centerX + (HEX_RADIUS * 0.6) * Math.cos(angle);
+                let y = centerY + (HEX_RADIUS * 0.6) * Math.sin(angle);
+                ctx.moveTo(centerX, centerY);
+                ctx.lineTo(x, y);
+            }
+            ctx.lineWidth = 0.8;
+            ctx.strokeStyle = '#cccccc';
+            ctx.stroke();
+            
+            // Centro pulsante (quanto mais instável, mais pulsa)
+            const centerDist = Math.abs(hexPos - 0.5);
+            const pulseSize = 3 + centerDist * 4;
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, pulseSize, 0, Math.PI * 2);
+            ctx.fillStyle = centerDist > 0.15 ? '#ffaa66' : '#dddddd';
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, 1.8, 0, Math.PI * 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+            
+            // Marcas de movimento nos vértices (rastro de velocidade)
+            const speedFactor = Math.min(0.9, Math.abs(hexVelocity) * 25);
+            if (speedFactor > 0.05) {
+                for (let i = 0; i < 6; i++) {
+                    let angle = i * (Math.PI * 2 / 6) + finalRotation + hexRotation * 0.3;
+                    let x = centerX + (HEX_RADIUS + 3) * Math.cos(angle);
+                    let y = centerY + (HEX_RADIUS + 3) * Math.sin(angle);
+                    ctx.beginPath();
+                    ctx.arc(x, y, 1 + speedFactor * 2, 0, Math.PI * 2);
+                    ctx.fillStyle = `rgba(255,255,255,${0.3 + speedFactor * 0.5})`;
+                    ctx.fill();
+                }
+            }
+            
+            // Efeito de "tentando equilibrar": linhas de tensão ao redor do hexágono
+            if (centerDist > 0.1 || Math.abs(hexVelocity) > 0.008) {
+                ctx.beginPath();
+                for (let r = 0; r < 3; r++) {
+                    const angleOffset = Date.now() * 0.012 + r;
+                    const xOffset = Math.sin(angleOffset) * (6 + centerDist * 12);
+                    const yOffset = Math.cos(angleOffset * 1.3) * (4 + centerDist * 8);
+                    ctx.moveTo(centerX + xOffset - 8, centerY + yOffset);
+                    ctx.lineTo(centerX + xOffset + 8, centerY + yOffset);
+                    ctx.strokeStyle = `rgba(255,150,100,${0.2 + centerDist * 0.5})`;
+                    ctx.lineWidth = 1.2;
+                    ctx.stroke();
+                }
+            }
+            
+            ctx.shadowColor = 'transparent';
+        }
+        
+        // Desenha um indicador visual de "centro de equilíbrio"
+        function drawBalanceIndicator() {
+            const centerDist = Math.abs(hexPos - 0.5);
+            const targetX = PIVOT_X;
+            const targetY = PIVOT_Y - 55;
+            
+            // Barra de estabilidade no topo
+            const barWidth = 200;
+            const barX = CANVAS_W - barWidth - 20;
+            const barY = 18;
+            
+            ctx.fillStyle = '#222222';
+            ctx.fillRect(barX, barY, barWidth, 8);
+            
+            const stability = Math.max(0, 1 - centerDist * 2.5);
+            const fillWidth = barWidth * stability;
+            ctx.fillStyle = stability > 0.6 ? '#66ff66' : (stability > 0.3 ? '#ffaa44' : '#ff4444');
+            ctx.fillRect(barX, barY, fillWidth, 8);
+            
+            ctx.fillStyle = '#888888';
+            ctx.font = '8px monospace';
+            ctx.fillText('EQUILÍBRIO', barX + 5, barY - 2);
+            
+            // Indicador central flutuante
+            if (centerDist < 0.08) {
+                ctx.beginPath();
+                ctx.arc(targetX, targetY, 12, 0, Math.PI * 2);
+                ctx.strokeStyle = '#88ff88';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.arc(targetX, targetY, 6, 0, Math.PI * 2);
+                ctx.fillStyle = '#88ff8844';
+                ctx.fill();
+            }
+        }
+        
+        // ==================== INTERAÇÃO (ARRATAR PARA EQUILIBRAR) ====================
+        function getProjectedPosOnBar(clientX, clientY) {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            
+            let canvasX = (clientX - rect.left) * scaleX;
+            let canvasY = (clientY - rect.top) * scaleY;
+            canvasX = Math.min(Math.max(0, canvasX), CANVAS_W);
+            canvasY = Math.min(Math.max(0, canvasY), CANVAS_H);
+            
+            const angle = currentAngle;
+            const leftX = PIVOT_X - BAR_HALF_LEN * Math.cos(angle);
+            const leftY = PIVOT_Y + BAR_HALF_LEN * Math.sin(angle);
+            const rightX = PIVOT_X + BAR_HALF_LEN * Math.cos(angle);
+            const rightY = PIVOT_Y - BAR_HALF_LEN * Math.sin(angle);
+            
+            const barVecX = rightX - leftX;
+            const barVecY = rightY - leftY;
+            const lenBar = Math.hypot(barVecX, barVecY);
+            if (lenBar < 0.001) return null;
+            
+            let t = ((canvasX - leftX) * barVecX + (canvasY - leftY) * barVecY) / (lenBar * lenBar);
+            t = Math.min(MAX_POS, Math.max(MIN_POS, t));
+            return t;
+        }
+        
+        function handleDragStart(e) {
+            e.preventDefault();
+            
+            let clientX, clientY;
+            if (e.touches) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+            } else {
+                clientX = e.clientX;
+                clientY = e.clientY;
+            }
+            
+            const newPos = getProjectedPosOnBar(clientX, clientY);
+            if (newPos === null) return;
+            
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            const canvasX = (clientX - rect.left) * scaleX;
+            const canvasY = (clientY - rect.top) * scaleY;
+            
+            const angle = currentAngle;
+            const leftX = PIVOT_X - BAR_HALF_LEN * Math.cos(angle);
+            const leftY = PIVOT_Y + BAR_HALF_LEN * Math.sin(angle);
+            const rightX = PIVOT_X + BAR_HALF_LEN * Math.cos(angle);
+            const rightY = PIVOT_Y - BAR_HALF_LEN * Math.sin(angle);
+            const barVecX = rightX - leftX;
+            const barVecY = rightY - leftY;
+            const barPointX = leftX + barVecX * hexPos;
+            const barPointY = leftY + barVecY * hexPos;
+            const hexCenterY = barPointY - BAR_WIDTH/2 - HEX_RADIUS * 0.7;
+            
+            const distToHex = Math.hypot(canvasX - barPointX, canvasY - hexCenterY);
+            
+            if (distToHex < HEX_RADIUS + 20) {
+                isDragging = true;
+                hexPos = newPos;
+                hexVelocity = 0;
+                lastHexPos = hexPos;
+                canvas.style.cursor = 'grabbing';
+                // Pequeno feedback tátil visual
+                shakeIntensity = 0.1;
+            }
+        }
+        
+        function handleDragMove(e) {
+            if (!isDragging) return;
+            e.preventDefault();
+            
+            let clientX, clientY;
+            if (e.touches) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+            } else {
+                clientX = e.clientX;
+                clientY = e.clientY;
+            }
+            
+            const newPos = getProjectedPosOnBar(clientX, clientY);
+            if (newPos !== null) {
+                hexPos = newPos;
+                hexVelocity = 0;
+                lastHexPos = hexPos;
+            }
+        }
+        
+        function handleDragEnd(e) {
+            isDragging = false;
+            canvas.style.cursor = 'grab';
+        }
+        
+        function resetSimulation() {
+            hexPos = 0.5;
+            hexVelocity = 0;
+            hexRotation = 0;
+            lastHexPos = 0.5;
+            currentAngle = 0;
+            targetAngle = 0;
+            autoPhase = 0;
+            shakeIntensity = 0.2;
+            feedbackEl.style.opacity = '1';
+            setTimeout(() => { feedbackEl.style.opacity = '1'; }, 100);
+        }
+        
+        // ==================== LOOP PRINCIPAL ====================
+        function animationLoop() {
+            updateAutoAngle();
+            smoothAngleTransition();
+            
+            if (!isDragging) {
+                updatePhysics();
+            } else {
+                // Mesmo arrastando, atualiza efeitos visuais
+                updateBalanceEffect();
+            }
+            
+            // Desenhar com tremor (sensação de tentativa de equilíbrio)
+            applyShakeEffect();
+            drawBackground();
+            const barData = drawBar();
+            drawHexagon(barData);
+            drawBalanceIndicator();
+            restoreShake();
+            
+            requestAnimationFrame(animationLoop);
+        }
+        
+        function setupEvents() {
+            canvas.addEventListener('mousedown', handleDragStart);
+            window.addEventListener('mousemove', handleDragMove);
+            window.addEventListener('mouseup', handleDragEnd);
+            
+            canvas.addEventListener('touchstart', handleDragStart, { passive: false });
+            window.addEventListener('touchmove', handleDragMove, { passive: false });
+            window.addEventListener('touchend', handleDragEnd);
+            
+            canvas.style.cursor = 'grab';
+            
+            const resetBtn = document.getElementById('resetBtn');
+            if (resetBtn) {
+                resetBtn.addEventListener('click', () => {
+                    resetSimulation();
+                });
+            }
+        }
+        
+        function init() {
+            setupEvents();
+            resetSimulation();
+            animationLoop();
+        }
+        
+        init();
+    })();
+</script>
+</body>
+</html>
